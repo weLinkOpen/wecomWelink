@@ -1,6 +1,6 @@
 // Package welink 企业微信 HTTP API 客户端。
 //
-//	wx := welink.New("key_xxx", "https://你的服务地址")
+//	wx := welink.New("key_xxx", "https://api.example.com")
 //	data, err := wx.MessagesText(ctx, "acc_xxx", welink.M{
 //		"to":      "1688855000000001",
 //		"content": "你好",

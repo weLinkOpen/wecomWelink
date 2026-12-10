@@ -2,7 +2,7 @@
 
 ## 准备
 
-在 [WeLink 企微平台](https://wecom.welinkopen.com) 准备可用额度和 API Key。API Key 不是企业微信密码。创建实例时选择 `platform=wecom`，使用控制台提供的地区代理、网络助手 ID 或自有代理；地区参数的完整取值见 [account.create](API.md#account-create)。
+先准备可用的 API 服务、额度和 API Key，服务地址由你自行配置。API Key 不是企业微信密码。创建实例时选择 `platform=wecom`，使用控制台提供的地区代理、网络助手 ID 或自有代理；地区参数的完整取值见 [account.create](API.md#account-create)。
 
 下载源码，安装 Python 3.8+。HTTP SDK 只用标准库；完整 WebSocket 案例另需 Python 3.10+ 和依赖。
 
@@ -11,7 +11,7 @@
 在控制台复制 `account_id`，不要用企微成员 ID 代替平台实例 ID。
 
 ```powershell
-$env:WELINK_BASE_URL='https://wecom.welinkopen.com'
+$env:WELINK_BASE_URL='https://api.example.com'
 $env:WELINK_API_KEY='填写自己的API Key'
 $env:WELINK_ACCOUNT_ID='acc_自己的实例ID'
 python examples/python/1_quickstart.py

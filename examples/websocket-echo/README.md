@@ -45,7 +45,7 @@ Python HTTP SDK 随仓库提供，代码会直接加载 `sdk/python`，不需要
 Windows PowerShell：
 
 ```powershell
-$env:WELINK_BASE_URL='https://你的服务地址'
+$env:WELINK_BASE_URL='https://api.example.com'
 $env:WELINK_API_KEY='替换为自己的API Key'
 $env:WELINK_ACCOUNT_IDS='acc_你的实例ID'
 $env:WELINK_CHAT_IDS='7881300000000001'
@@ -56,7 +56,7 @@ $env:WELINK_STATE_FILE='.welink-echo/state.sqlite3'
 Linux / macOS：
 
 ```bash
-export WELINK_BASE_URL='https://你的服务地址'
+export WELINK_BASE_URL='https://api.example.com'
 export WELINK_API_KEY='替换为自己的API Key'
 export WELINK_ACCOUNT_IDS='acc_你的实例ID'
 export WELINK_CHAT_IDS='7881300000000001'

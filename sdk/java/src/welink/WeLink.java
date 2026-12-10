@@ -21,7 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
  * WeLink —— 企业微信 HTTP API 客户端。
  *
  * <pre>
- * WeLink wx = new WeLink("key_xxx", "https://你的服务地址");
+ * WeLink wx = new WeLink("key_xxx", "https://api.example.com");
  * wx.messagesText("acc_xxx", Map.of("to", "1688855000000001", "content", "你好"));
  * </pre>
  *

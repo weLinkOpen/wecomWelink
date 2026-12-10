@@ -4,7 +4,7 @@
 
 ## 准备三个值
 
-1. WeLink 企微平台地址，例如 `https://wecom.welinkopen.com`。
+1. 由你填写的 API 服务地址，文档使用 `https://api.example.com` 占位。
 2. 自己创建的 API Key，只填写到本地环境变量。
 3. 已登录实例的 account_id；这是平台实例 ID，不是企微成员 ID。
 

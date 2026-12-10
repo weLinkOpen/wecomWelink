@@ -8,7 +8,7 @@
 
 128 个 HTTP 接口 · 3 个流式入口 · 22 种事件 · Python / Node.js / Go / Java
 
-[**开始接入**](docs/QUICKSTART.md) · [**下载源码**](https://github.com/weLinkOpen/wecomWlink/archive/refs/heads/main.zip) · [**企微平台**](https://wecom.welinkopen.com) · [**个微版**](https://github.com/weLinkOpen/welink)
+[**开始接入**](docs/QUICKSTART.md) · [**下载源码**](https://github.com/weLinkOpen/wecomWlink/archive/refs/heads/main.zip) · [**个微版**](https://github.com/weLinkOpen/welink)
 
 <sub>企业微信 API · 企微协议 · 企业微信 SDK · WeCom API · 企业微信机器人 · 消息推送 · 客户联系人 · 客户群管理</sub>
 
@@ -44,7 +44,7 @@ WeLink 将企业微信的登录、消息、联系人、客户群、朋友圈及�
 已有在线企微实例时：
 
 ```powershell
-$env:WELINK_BASE_URL='https://wecom.welinkopen.com'
+$env:WELINK_BASE_URL='https://api.example.com'
 $env:WELINK_API_KEY='填写自己的API Key'
 $env:WELINK_ACCOUNT_ID='acc_自己的实例ID'
 python examples/python/1_quickstart.py
@@ -55,7 +55,7 @@ python examples/python/1_quickstart.py
 ```python
 from welink_wecom import WeLink
 
-wx = WeLink(api_key="key_example", base_url="https://wecom.welinkopen.com")
+wx = WeLink(api_key="key_example", base_url="https://api.example.com")
 account = wx.account_get("acc_example")
 own_wxid = account["profile"]["wxid"]
 wx.messages_text("acc_example", to=own_wxid, content="你好，WeLink 企微")

@@ -4,7 +4,7 @@ Python 3.8+，HTTP SDK 仅使用标准库。下载仓库后把 `sdk/python` 加�
 
 ```python
 from welink_wecom import WeLink, WeLinkError, verify_webhook
-wx = WeLink(api_key="key_example", base_url="https://wecom.welinkopen.com")
+wx = WeLink(api_key="key_example", base_url="https://api.example.com")
 account = wx.account_get("acc_example")
 wx.messages_text("acc_example", to=account["profile"]["wxid"], content="你好")
 image = wx.media_image("acc_example", file="cover.jpg", original=True)

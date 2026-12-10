@@ -3,7 +3,7 @@
  *
  *   import { WeLink } from './welink.js'
  *
- *   const wx = new WeLink({ apiKey: 'key_xxx', baseUrl: 'https://你的服务地址' })
+ *   const wx = new WeLink({ apiKey: 'key_xxx', baseUrl: 'https://api.example.com' })
  *   await wx.messages.text('acc_xxx', { to: '1688855000000001', content: '你好' })
  *
  * 每个方法对应一个接口，返回的是响应里 data 字段的内容。

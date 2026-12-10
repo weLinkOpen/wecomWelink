@@ -336,7 +336,7 @@
   "filename": "example.png",
   "media_id": "账号绑定媒体令牌",
   "size": 1024,
-  "url": "https://wecom.welinkopen.com/media/example?expires=1791864000&sig=example"
+  "url": "https://api.example.com/media/example?expires=1791864000&sig=example"
 }
 ```
 
@@ -398,7 +398,7 @@
   "filename": "preview.jpg",
   "media_id": "med_preview_example",
   "size": 1024,
-  "url": "https://wecom.welinkopen.com/media/preview-example?expires=1792908000&sig=example"
+  "url": "https://api.example.com/media/preview-example?expires=1792908000&sig=example"
 }
 ```
 

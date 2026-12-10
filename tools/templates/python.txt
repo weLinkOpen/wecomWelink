@@ -2,7 +2,7 @@
 
     from welink_wecom import WeLink
 
-    wx = WeLink(api_key="key_xxx", base_url="https://你的服务地址")
+    wx = WeLink(api_key="key_xxx", base_url="https://api.example.com")
     wx.messages_text("acc_xxx", to="1688855000000001", content="你好")
 
 每个方法对应一个接口，返回的是响应里 data 字段的内容。

@@ -90466,7 +90466,7 @@
           "filename": "example.png",
           "media_id": "账号绑定媒体令牌",
           "size": 1024,
-          "url": "https://wecom.welinkopen.com/media/example?expires=1791864000&sig=example"
+          "url": "https://api.example.com/media/example?expires=1791864000&sig=example"
         }
       },
       "response_fields": [
@@ -90484,7 +90484,7 @@
           "in": "",
           "type": "string",
           "required": false,
-          "example": "https://wecom.welinkopen.com/media/example?expires=1791864000&sig=example",
+          "example": "https://api.example.com/media/example?expires=1791864000&sig=example",
           "description": "平台签名下载地址"
         },
         {
@@ -90531,7 +90531,7 @@
           "filename": "example.png",
           "media_id": "账号绑定媒体令牌",
           "size": 1024,
-          "url": "https://wecom.welinkopen.com/media/example?expires=1791864000&sig=example"
+          "url": "https://api.example.com/media/example?expires=1791864000&sig=example"
         },
         "description": "成功响应的业务数据",
         "properties": [
@@ -90549,7 +90549,7 @@
             "in": "",
             "type": "string",
             "required": false,
-            "example": "https://wecom.welinkopen.com/media/example?expires=1791864000&sig=example",
+            "example": "https://api.example.com/media/example?expires=1791864000&sig=example",
             "description": "平台签名下载地址"
           },
           {
@@ -90644,7 +90644,7 @@
           "filename": "preview.jpg",
           "media_id": "med_preview_example",
           "size": 1024,
-          "url": "https://wecom.welinkopen.com/media/preview-example?expires=1792908000&sig=example"
+          "url": "https://api.example.com/media/preview-example?expires=1792908000&sig=example"
         }
       },
       "response_fields": [
@@ -90661,7 +90661,7 @@
           "in": "",
           "type": "string",
           "required": false,
-          "example": "https://wecom.welinkopen.com/media/preview-example?expires=1792908000&sig=example",
+          "example": "https://api.example.com/media/preview-example?expires=1792908000&sig=example",
           "description": "缩略图签名下载地址"
         },
         {
@@ -90717,7 +90717,7 @@
           "filename": "preview.jpg",
           "media_id": "med_preview_example",
           "size": 1024,
-          "url": "https://wecom.welinkopen.com/media/preview-example?expires=1792908000&sig=example"
+          "url": "https://api.example.com/media/preview-example?expires=1792908000&sig=example"
         },
         "description": "成功响应的业务数据",
         "properties": [
@@ -90734,7 +90734,7 @@
             "in": "",
             "type": "string",
             "required": false,
-            "example": "https://wecom.welinkopen.com/media/preview-example?expires=1792908000&sig=example",
+            "example": "https://api.example.com/media/preview-example?expires=1792908000&sig=example",
             "description": "缩略图签名下载地址"
           },
           {
