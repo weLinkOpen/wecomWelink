@@ -1,0 +1,260 @@
+/**
+ * WeLink —— 企业微信 HTTP API 客户端。
+ *
+ *   import { WeLink } from './welink.js'
+ *
+ *   const wx = new WeLink({ apiKey: 'key_xxx', baseUrl: 'https://你的服务地址' })
+ *   await wx.messages.text('acc_xxx', { to: '1688855000000001', content: '你好' })
+ *
+ * 每个方法对应一个接口，返回的是响应里 data 字段的内容。
+ * 调用失败抛 WeLinkError，上面带平台错误码和 requestId。
+ *
+ * 只用了 Node 内置的 fetch（18 以上），没有依赖。
+ *
+ * 接口方法按接口清单整理；请求、验签和事件流逻辑在本文件维护。
+ */
+
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+export class WeLinkError extends Error {
+  constructor(code, message, requestId = '', status = 0) {
+    super(`[${code}] ${message}`)
+    this.name = 'WeLinkError'
+    this.code = code
+    this.requestId = requestId
+    this.status = status
+  }
+}
+
+/**
+ * 校验事件回调的签名。
+ *
+ * 必须拿原始请求体来算 —— 先 JSON.parse 再 stringify，字段顺序和空格都会变，
+ * 算出来的签名就对不上了。
+ */
+export function verifyWebhook(secret, rawBody, signature) {
+  const expected = 'sha256=' + createHmac('sha256', secret).update(rawBody).digest('hex')
+  const a = Buffer.from(expected)
+  const b = Buffer.from(signature || '')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+export class WeLink {
+  /**
+   * @param {{apiKey: string, baseUrl: string, timeout?: number}} options
+   *   baseUrl 填你拿到的服务地址，不带结尾斜杠也可以。
+   */
+  constructor({ apiKey, baseUrl, timeout = 30000 } = {}) {
+    if (!apiKey) throw new Error('apiKey 不能为空')
+    if (!baseUrl) throw new Error('baseUrl 不能为空，填你拿到的服务地址')
+    this.apiKey = apiKey
+    this.baseUrl = baseUrl.replace(/\/+$/, '')
+    this.timeout = timeout
+    build(this)
+  }
+
+  /**
+   * 以 multipart/form-data 上传一个文件。
+   *
+   * file 可以是 Buffer、Uint8Array、Blob，或者一个本地路径（字符串）。
+   */
+  async upload(path, file, { filename, contentType, fields, files } = {}) {
+    let data = file
+    if (typeof file === 'string') {
+      const { readFile } = await import('node:fs/promises')
+      const { basename } = await import('node:path')
+      data = await readFile(file)
+      filename = filename || basename(file)
+    }
+    const form = new FormData()
+    for (const [k, v] of Object.entries(fields || {})) {
+      if (v === undefined || v === null || v === '') continue
+      form.append(k, String(v))
+    }
+    const blob = data instanceof Blob
+      ? data
+      : new Blob([data], { type: contentType || 'application/octet-stream' })
+    form.append('file', blob, filename || 'file')
+    for (const [key, value] of Object.entries(files || {})) {
+      if (value === undefined || value === null) continue
+      let bytes=value, name=key
+      if (typeof value === 'string') {
+        const { readFile }=await import('node:fs/promises')
+        const { basename }=await import('node:path')
+        bytes=await readFile(value); name=basename(value)
+      }
+      form.append(key, bytes instanceof Blob ? bytes : new Blob([bytes]), name)
+    }
+
+    const stop = AbortSignal.timeout(this.timeout)
+    let res
+    try {
+      // No Content-Type here on purpose: fetch sets it with the boundary.
+      res = await fetch(this.baseUrl + '/v1' + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + this.apiKey, Accept: 'application/json' },
+        body: form,
+        signal: stop,
+      })
+    } catch (err) {
+      throw new WeLinkError(0, `连不上服务：${err.message}`)
+    }
+    let text
+    try { text = await res.text() }
+    catch (err) { throw new WeLinkError(0, `读响应失败：${err.message}`, '', res.status) }
+    let envelope
+    try {
+      envelope = JSON.parse(text)
+    } catch {
+      throw new WeLinkError(0, `服务返回的不是 JSON（HTTP ${res.status}）`, '', res.status)
+    }
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || !Number.isInteger(envelope.code)) {
+      throw new WeLinkError(0, '服务返回的不是预期的结构', '', res.status)
+    }
+    if (!res.ok || envelope.code !== 0) {
+      throw new WeLinkError(envelope.code || 0, envelope.message || '上传失败',
+        envelope.request_id || '', res.status)
+    }
+    return envelope.data
+  }
+
+  websocketUrl(path = '/ws', query = {}) {
+    const url = new URL(this.baseUrl + '/v1' + queryPath(path, query))
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    return url.toString()
+  }
+
+  /** SSE 逐条读取；退出 for-await 或取消 signal 会关闭连接。 */
+  async *streamEvents(path, { signal } = {}) {
+    const controller = new AbortController()
+    const abort = () => controller.abort(signal?.reason)
+    if (signal?.aborted) abort()
+    else signal?.addEventListener('abort', abort, { once: true })
+    // 超时只限制建立连接，不终止正常运行的事件流。
+    const timer = setTimeout(() => controller.abort(), this.timeout)
+    let reader
+    try {
+      const res = await fetch(this.baseUrl + '/v1' + path, {
+        headers: { Authorization: 'Bearer ' + this.apiKey, Accept: 'text/event-stream' },
+        signal: controller.signal,
+      })
+      clearTimeout(timer)
+      if (!res.ok) {
+        let body = {}
+        try { body = await res.json() } catch {}
+        throw new WeLinkError(body?.code || 0, body?.message || '无法打开事件流', body?.request_id || '', res.status)
+      }
+      if (!res.headers.get('content-type')?.startsWith('text/event-stream') || !res.body) {
+        throw new WeLinkError(0, '服务没有返回事件流', '', res.status)
+      }
+      reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = '', data = []
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let end
+        while ((end = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, end).replace(/\r$/, '')
+          buffer = buffer.slice(end + 1)
+          if (!line) {
+            if (data.length) {
+              let event
+              try { event = JSON.parse(data.join('\n')) }
+              catch { throw new WeLinkError(0, '事件内容不是 JSON') }
+              data = []
+              yield event
+            }
+          } else if (line.startsWith('data:')) {
+            data.push(line.slice(5).replace(/^ /, ''))
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof WeLinkError) throw err
+      throw new WeLinkError(0, `事件流连接中断：${err.message}`)
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      if (reader) { await reader.cancel().catch(() => {}); reader.releaseLock() }
+      controller.abort()
+    }
+  }
+
+  /** 直接调用一个接口。清单里还没有的新接口可以用它。 */
+  async call(method, path, { query, body } = {}) {
+    let url = this.baseUrl + '/v1' + path
+    if (query) {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(query)) {
+        if (value === undefined || value === null || value === '') continue
+        if (Array.isArray(value)) value.forEach((v) => search.append(key, String(v)))
+        else search.append(key, String(value))
+      }
+      const q = search.toString()
+      if (q) url += '?' + q
+    }
+
+    const headers = { Authorization: 'Bearer ' + this.apiKey, Accept: 'application/json' }
+    let payload
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      payload = JSON.stringify(clean(body))
+    }
+
+    const stop = AbortSignal.timeout(this.timeout)
+    let res
+    try {
+      res = await fetch(url, { method, headers, body: payload, signal: stop })
+    } catch (err) {
+      throw new WeLinkError(0, `连不上服务：${err.message}`)
+    }
+
+    let text
+    try { text = await res.text() }
+    catch (err) { throw new WeLinkError(0, `读响应失败：${err.message}`, '', res.status) }
+    let envelope
+    try {
+      envelope = JSON.parse(text)
+    } catch {
+      throw new WeLinkError(0, `服务返回的不是 JSON（HTTP ${res.status}）`, '', res.status)
+    }
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || !Number.isInteger(envelope.code)) {
+      throw new WeLinkError(0, '服务返回的不是预期的结构', '', res.status)
+    }
+    if (!res.ok || envelope.code !== 0) {
+      throw new WeLinkError(envelope.code ?? 0, envelope.message || '调用失败',
+        envelope.request_id || '', res.status)
+    }
+    return envelope.data
+  }
+}
+
+function clean(body) {
+  const out = {}
+  for (const [k, v] of Object.entries(body || {})) if (v !== undefined && v !== null) out[k] = v
+  return out
+}
+
+
+function pick(opts, keys) {
+  const out = {}
+  for (const k of keys) if (opts && opts[k] !== undefined) out[k] = opts[k]
+  return out
+}
+
+/** Hangs one object of methods per group off the client. */
+function build(self) {
+// GENERATED_METHODS
+}
+
+function queryPath(path, query) {
+  const values=new URLSearchParams()
+  for (const [key,value] of Object.entries(query || {})) {
+    if (value === undefined || value === null || value === '') continue
+    for (const item of Array.isArray(value) ? value : [value]) values.append(key,String(item))
+  }
+  const encoded=values.toString()
+  return path+(encoded ? '?'+encoded : '')
+}

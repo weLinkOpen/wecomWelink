@@ -1,0 +1,16 @@
+{
+  "name": "@welinkopen/wecom",
+  "version": "0.1.0",
+  "description": "WeLink 企业微信 HTTP API 客户端",
+  "type": "module",
+  "main": "welink.js",
+  "exports": "./welink.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "welink.js",
+    "README.md"
+  ],
+  "license": "MIT"
+}

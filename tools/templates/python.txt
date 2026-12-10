@@ -1,0 +1,229 @@
+"""WeLink —— 企业微信 HTTP API 客户端。
+
+    from welink_wecom import WeLink
+
+    wx = WeLink(api_key="key_xxx", base_url="https://你的服务地址")
+    wx.messages_text("acc_xxx", to="1688855000000001", content="你好")
+
+每个方法对应一个接口，返回的是响应里 data 字段的内容。
+调用失败抛 WeLinkError，上面带平台错误码和 request_id。
+
+接口方法按接口清单整理；请求、验签和事件流逻辑在本文件维护。
+"""
+from __future__ import annotations
+
+import json as _json
+import uuid as _uuid
+import os as _os
+import mimetypes as _mimetypes
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Optional
+
+__all__ = ["WeLink", "WeLinkError", "verify_webhook"]
+__version__ = "1.1.0"
+
+
+class WeLinkError(Exception):
+    """一次失败的调用。code 是平台错误码，request_id 便于排查。"""
+
+    def __init__(self, code: int, message: str, request_id: str = "", status: int = 0):
+        super().__init__("[%s] %s" % (code, message))
+        self.code = code
+        self.message = message
+        self.request_id = request_id
+        self.status = status
+
+
+def verify_webhook(secret: str, body: bytes, signature: str) -> bool:
+    """校验事件回调的签名。
+
+    必须拿原始请求体来算 —— 先反序列化再重新序列化，字段顺序和空格都会变，
+    算出来的签名就对不上了。
+    """
+    import hashlib
+    import hmac
+
+    if not isinstance(signature, str) or not signature.isascii():
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature or "")
+
+
+class WeLink:
+    """一个客户端使用一个 API Key，可以管理该 Key 下的多个实例。"""
+
+    def __init__(self, api_key: str, base_url: str, timeout: float = 30.0):
+        if not api_key:
+            raise ValueError("api_key 不能为空")
+        if not base_url:
+            raise ValueError("base_url 不能为空，填你拿到的服务地址")
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    # --- 底层 ----------------------------------------------------------------
+
+    def call(self, method: str, path: str,
+             query: Optional[dict] = None, body: Optional[dict] = None) -> Any:
+        """直接调用一个接口。清单里还没有的新接口可以用它。"""
+        url = self.base_url + "/v1" + path
+        if query:
+            pairs = []
+            for key, value in query.items():
+                if value is None or value == "":
+                    continue
+                if isinstance(value, (list, tuple)):
+                    pairs.extend((key, str(v)) for v in value)
+                else:
+                    pairs.append((key, str(value)))
+            if pairs:
+                url += "?" + urllib.parse.urlencode(pairs)
+
+        data = None
+        headers = {"Authorization": "Bearer " + self.api_key,
+                   "Accept": "application/json"}
+        if body is not None:
+            data = _json.dumps(_clean(body), ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw, status = resp.read(), resp.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+        except (urllib.error.URLError, OSError) as e:
+            raise WeLinkError(0, "连不上服务：%s" % getattr(e, "reason", str(e))) from e
+
+        try:
+            envelope = _json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise WeLinkError(0, "服务返回的不是 JSON（HTTP %s）" % status, status=status)
+
+        if not isinstance(envelope, dict) or type(envelope.get("code")) is not int:
+            raise WeLinkError(0, "服务返回的不是预期的结构", status=status)
+        code = envelope["code"]
+        if not 200 <= status < 300 or code != 0:
+            raise WeLinkError(code or 0, envelope.get("message") or "调用失败",
+                              envelope.get("request_id") or "", status)
+        return envelope.get("data")
+
+    def upload(self, path: str, file: Any, *, filename: str = "",
+               content_type: str = "", fields: Optional[dict] = None, files: Optional[dict] = None) -> Any:
+        """以 multipart/form-data 上传一个文件。
+
+        file 可以是一个路径（str）、二进制内容（bytes），或者任何有 read() 的对象。
+        """
+        boundary = "----welink" + _uuid.uuid4().hex
+        crlf = b"\r\n"
+        chunks = []
+        for key, value in (fields or {}).items():
+            if value is None or value == "":
+                continue
+            chunks.append(("--"+boundary+"\r\nContent-Disposition: form-data; name=\""+key+"\"\r\n\r\n").encode())
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            chunks.append(text.encode("utf8")+crlf)
+        entries = [("file", file, filename, content_type)]
+        entries += [(key, value, key, "") for key, value in (files or {}).items() if value is not None]
+        for key, value, name, mime in entries:
+            if isinstance(value, (str, _os.PathLike)):
+                name = (name if key == "file" else "") or _os.path.basename(value)
+                with open(value, "rb") as fh: content = fh.read()
+            elif isinstance(value, (bytes, bytearray)):
+                content = bytes(value)
+            elif hasattr(value, "read"):
+                content = value.read(); name = name or getattr(value, "name", "")
+            else:
+                raise ValueError("file/thumbnail 必须是本地路径、bytes 或二进制文件对象")
+            name = _os.path.basename(name or key)
+            if any(c in name+key for c in ['\r','\n','"']):
+                raise ValueError("文件名不能包含换行或引号")
+            mime = mime or _mimetypes.guess_type(name)[0] or "application/octet-stream"
+            chunks.append(("--"+boundary+"\r\nContent-Disposition: form-data; name=\""+key+"\"; filename=\""+name+"\"\r\nContent-Type: "+mime+"\r\n\r\n").encode())
+            chunks.append(content+crlf)
+        chunks.append(("--"+boundary+"--\r\n").encode())
+        data = b"".join(chunks)
+
+        req = urllib.request.Request(
+            self.base_url + "/v1" + path, data=data, method="POST",
+            headers={"Authorization": "Bearer " + self.api_key,
+                     "Accept": "application/json",
+                     "Content-Type": "multipart/form-data; boundary=" + boundary})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw, status = resp.read(), resp.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+        except (urllib.error.URLError, OSError) as e:
+            raise WeLinkError(0, "连不上服务：%s" % getattr(e, "reason", str(e))) from e
+
+        try:
+            envelope = _json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise WeLinkError(0, "服务返回的不是 JSON（HTTP %s）" % status, status=status)
+        if not isinstance(envelope, dict) or type(envelope.get("code")) is not int:
+            raise WeLinkError(0, "服务返回的不是预期的结构", status=status)
+        code = envelope["code"]
+        if not 200 <= status < 300 or code != 0:
+            raise WeLinkError(code or 0, envelope.get("message") or "上传失败",
+                              envelope.get("request_id") or "", status)
+        return envelope.get("data")
+
+
+
+    def _stream_events(self, path: str) -> Any:
+        """事件流
+
+        通过 SSE 长连接实时接收该实例的事件，事件内容与 Webhook 推送的相同。
+
+        GET /v1/accounts/{account_id}/stream
+        """
+        req = urllib.request.Request(self.base_url + "/v1" + path,
+            headers={"Authorization": "Bearer " + self.api_key, "Accept": "text/event-stream"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                if resp.headers.get_content_type() != "text/event-stream":
+                    raise WeLinkError(0, "服务没有返回事件流", status=resp.status)
+                data = []
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        if data:
+                            try:
+                                yield _json.loads("\n".join(data))
+                            except ValueError as e:
+                                raise WeLinkError(0, "事件内容不是 JSON") from e
+                            data = []
+                    elif line.startswith("data:"):
+                        value = line[5:]
+                        data.append(value[1:] if value.startswith(" ") else value)
+        except urllib.error.HTTPError as e:
+            try:
+                envelope = _json.loads(e.read().decode("utf-8"))
+            except ValueError:
+                envelope = {}
+            if not isinstance(envelope, dict): envelope = {}
+            raise WeLinkError(envelope.get("code") or 0, envelope.get("message") or "无法打开事件流",
+                              envelope.get("request_id") or "", e.code) from e
+        except (urllib.error.URLError, OSError) as e:
+            raise WeLinkError(0, "事件流连接中断：%s" % getattr(e, "reason", str(e))) from e
+
+
+    @staticmethod
+    def _query_path(path, query):
+        values = {k: v for k, v in (query or {}).items() if v is not None and v != ""}
+        return path + ("?" + urllib.parse.urlencode(values, doseq=True) if values else "")
+
+    def websocket_url(self, path="/ws", query=None):
+        target = urllib.parse.urlsplit(self.base_url)
+        scheme = "wss" if target.scheme == "https" else "ws"
+        origin = urllib.parse.urlunsplit((scheme, target.netloc, target.path, "", ""))
+        return origin + "/v1" + self._query_path(path, query)
+
+    # GENERATED_METHODS
+
+def _clean(body: dict) -> dict:
+    """没填的参数不发出去，免得把服务端的默认值覆盖掉。"""
+    return {k: v for k, v in body.items() if v is not None}

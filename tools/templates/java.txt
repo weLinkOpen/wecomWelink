@@ -1,0 +1,603 @@
+package welink;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * WeLink —— 企业微信 HTTP API 客户端。
+ *
+ * <pre>
+ * WeLink wx = new WeLink("key_xxx", "https://你的服务地址");
+ * wx.messagesText("acc_xxx", Map.of("to", "1688855000000001", "content", "你好"));
+ * </pre>
+ *
+ * 每个方法对应一个接口，返回的是响应里 data 字段的内容：JSON 对象是
+ * {@code Map<String,Object>}，数组是 {@code List<Object>}，其余是
+ * String / BigDecimal / Boolean / null。
+ *
+ * 调用失败抛 {@link WeLinkException}，上面带平台错误码和 requestId。
+ *
+ * 不依赖任何第三方库，JDK 11 以上即可。
+ *
+ * 接口方法按接口清单整理；请求、验签和事件流逻辑在本文件维护。
+ */
+public class WeLink {
+
+    private final String apiKey;
+    private final String baseUrl;
+    private final HttpClient http;
+    private final Duration timeout;
+
+    public WeLink(String apiKey, String baseUrl) {
+        this(apiKey, baseUrl, Duration.ofSeconds(30));
+    }
+
+    public WeLink(String apiKey, String baseUrl, Duration timeout) {
+        if (apiKey == null || apiKey.isEmpty()) {
+            throw new IllegalArgumentException("apiKey 不能为空");
+        }
+        if (baseUrl == null || baseUrl.isEmpty()) {
+            throw new IllegalArgumentException("baseUrl 不能为空，填你拿到的服务地址");
+        }
+        this.timeout = timeout;
+        this.apiKey = apiKey;
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
+        this.http = HttpClient.newBuilder().connectTimeout(timeout).build();
+    }
+
+    /** 一次失败的调用。 */
+    public static class WeLinkException extends RuntimeException {
+        public final int code;
+        public final String requestId;
+        public final int status;
+
+        public WeLinkException(int code, String message, String requestId, int status) {
+            super("[" + code + "] " + message);
+            this.code = code;
+            this.requestId = requestId;
+            this.status = status;
+        }
+    }
+
+    /**
+     * 校验事件回调的签名。
+     *
+     * 必须拿原始请求体来算 —— 先反序列化再重新序列化，字段顺序和空格都会变，
+     * 算出来的签名就对不上了。
+     */
+    public static boolean verifyWebhook(String secret, byte[] body, String signature) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            StringBuilder hex = new StringBuilder("sha256=");
+            for (byte b : mac.doFinal(body)) {
+                hex.append(String.format("%02x", b));
+            }
+            byte[] want = hex.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] got = (signature == null ? "" : signature).getBytes(StandardCharsets.UTF_8);
+            if (want.length != got.length) {
+                return false;
+            }
+            int diff = 0;
+            for (int i = 0; i < want.length; i++) {
+                diff |= want[i] ^ got[i];
+            }
+            return diff == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 直接调用一个接口。清单里还没有的新接口可以用它。 */
+    public Object call(String method, String path, Map<String, Object> query, Map<String, Object> body) {
+        StringBuilder target = new StringBuilder(baseUrl).append("/v1").append(path);
+        if (query != null && !query.isEmpty()) {
+            StringBuilder q = new StringBuilder();
+            for (Map.Entry<String, Object> entry : query.entrySet()) {
+                Object value = entry.getValue();
+                if (value == null || "".equals(value)) {
+                    continue;
+                }
+                Iterable<?> values = value instanceof Iterable ? (Iterable<?>) value : java.util.Collections.singletonList(value);
+                for (Object one : values) {
+                    if (one == null) continue;
+                    if (q.length() > 0) q.append('&');
+                    q.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8)).append('=')
+                            .append(URLEncoder.encode(String.valueOf(one), StandardCharsets.UTF_8));
+                }
+            }
+            if (q.length() > 0) {
+                target.append('?').append(q);
+            }
+        }
+
+        HttpRequest.BodyPublisher payload = HttpRequest.BodyPublishers.noBody();
+        boolean hasBody = false;
+        if (body != null) {
+            // 没填的参数不发出去，免得把服务端的默认值覆盖掉。
+            Map<String, Object> clean = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> entry : body.entrySet()) {
+                if (entry.getValue() != null) {
+                    clean.put(entry.getKey(), entry.getValue());
+                }
+            }
+            payload = HttpRequest.BodyPublishers.ofString(Json.write(clean), StandardCharsets.UTF_8);
+            hasBody = true;
+        }
+
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(target.toString()))
+                .timeout(timeout)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Accept", "application/json")
+                .method(method, payload);
+        if (hasBody) {
+            builder.header("Content-Type", "application/json");
+        }
+
+        HttpResponse<String> response;
+        try {
+            response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new WeLinkException(0, "请求已中断", "", 0);
+        } catch (IOException e) {
+            throw new WeLinkException(0, "连不上服务：" + e.getMessage(), "", 0);
+        }
+
+        Object parsed;
+        try {
+            parsed = Json.read(response.body());
+        } catch (RuntimeException e) {
+            throw new WeLinkException(0, "服务返回的不是 JSON（HTTP " + response.statusCode() + "）",
+                    "", response.statusCode());
+        }
+        if (!(parsed instanceof Map)) {
+            throw new WeLinkException(0, "服务返回的不是预期的结构", "", response.statusCode());
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> envelope = (Map<String, Object>) parsed;
+        if (!(envelope.get("code") instanceof BigDecimal)) {
+            throw new WeLinkException(0, "服务返回的不是预期的结构", "", response.statusCode());
+        }
+        int code;
+        try { code = ((BigDecimal) envelope.get("code")).intValueExact(); }
+        catch (ArithmeticException e) { throw new WeLinkException(0, "响应错误码不是整数", "", response.statusCode()); }
+        if (response.statusCode() < 200 || response.statusCode() >= 300 || code != 0) {
+            throw new WeLinkException(code, String.valueOf(envelope.get("message")),
+                    String.valueOf(envelope.getOrDefault("request_id", "")), response.statusCode());
+        }
+        return envelope.get("data");
+    }
+
+    /**
+     * 以 multipart/form-data 上传一个文件。
+     *
+     * <p>JDK 自己不带 multipart，所以这里手工拼；好处是这个 SDK 依然只依赖 JDK。
+     *
+     * @param path    接口路径，例如 /accounts/acc_xxx/media/upload
+     * @param name    文件名，影响对端认出来的类型
+     * @param content 文件内容
+     * @param fields  同时要带的普通表单字段，可以为 null
+     */
+    public Object upload(String path, String name, byte[] content, Map<String, Object> fields) {
+        return uploadFiles(path,name,content,fields,null);
+    }
+
+    public static final class UploadFile {
+        public final String name; public final byte[] content;
+        public UploadFile(String name, byte[] content) {this.name=name;this.content=content;}
+    }
+
+    public Object uploadFiles(String path, String name, byte[] content, Map<String,Object> fields, Map<String,Object> extras) {
+        if (content == null || content.length == 0) {
+            throw new WeLinkException(0, "文件是空的", "", 0);
+        }
+        String filename = (name == null || name.isEmpty()) ? "file" : name;
+        String boundary = "----welink" + java.util.UUID.randomUUID().toString().replace("-", "");
+        String crlf = "\r\n";
+
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        try {
+            if (fields != null) {
+                for (Map.Entry<String, Object> entry : fields.entrySet()) {
+                    Object value = entry.getValue();
+                    if (value == null || String.valueOf(value).isEmpty()) {
+                        continue;
+                    }
+                    buf.write(("--" + boundary + crlf).getBytes(StandardCharsets.UTF_8));
+                    buf.write(("Content-Disposition: form-data; name=\"" + entry.getKey()
+                            + "\"" + crlf + crlf).getBytes(StandardCharsets.UTF_8));
+                    buf.write((String.valueOf(value) + crlf).getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            buf.write(("--" + boundary + crlf).getBytes(StandardCharsets.UTF_8));
+            buf.write(("Content-Disposition: form-data; name=\"file\"; filename=\""
+                    + filename + "\"" + crlf).getBytes(StandardCharsets.UTF_8));
+            buf.write(("Content-Type: application/octet-stream" + crlf + crlf)
+                    .getBytes(StandardCharsets.UTF_8));
+            buf.write(content);
+            buf.write(crlf.getBytes(StandardCharsets.UTF_8));
+            if (extras!=null && extras.get("thumbnail")!=null) {
+                Object v=extras.get("thumbnail");
+                UploadFile file=v instanceof UploadFile?(UploadFile)v:new UploadFile("thumbnail.jpg",(byte[])v);
+                String extraName=file.name.replace("\r", "").replace("\n", "").replace("\"", "");
+                buf.write(("--"+boundary+crlf+"Content-Disposition: form-data; name=\"thumbnail\"; filename=\""+extraName+"\""+crlf+"Content-Type: application/octet-stream"+crlf+crlf).getBytes(StandardCharsets.UTF_8));
+                buf.write(file.content);buf.write(crlf.getBytes(StandardCharsets.UTF_8));
+            }
+            buf.write(("--" + boundary + "--" + crlf).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new WeLinkException(0, "拼装上传内容失败：" + e.getMessage(), "", 0);
+        }
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1" + path))
+                .timeout(timeout)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Accept", "application/json")
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(buf.toByteArray()))
+                .build();
+
+        HttpResponse<String> response;
+        try {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new WeLinkException(0, "请求已中断", "", 0);
+        } catch (IOException e) {
+            throw new WeLinkException(0, "连不上服务：" + e.getMessage(), "", 0);
+        }
+
+        Object parsed;
+        try {
+            parsed = Json.read(response.body());
+        } catch (RuntimeException e) {
+            throw new WeLinkException(0, "服务返回的不是 JSON（HTTP " + response.statusCode() + "）",
+                    "", response.statusCode());
+        }
+        if (!(parsed instanceof Map)) {
+            throw new WeLinkException(0, "服务返回的不是预期的结构", "", response.statusCode());
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> envelope = (Map<String, Object>) parsed;
+        if (!(envelope.get("code") instanceof BigDecimal)) {
+            throw new WeLinkException(0, "服务返回的不是预期的结构", "", response.statusCode());
+        }
+        int code;
+        try { code = ((BigDecimal) envelope.get("code")).intValueExact(); }
+        catch (ArithmeticException e) { throw new WeLinkException(0, "响应错误码不是整数", "", response.statusCode()); }
+        if (response.statusCode() < 200 || response.statusCode() >= 300 || code != 0) {
+            throw new WeLinkException(code, String.valueOf(envelope.get("message")),
+                    String.valueOf(envelope.getOrDefault("request_id", "")), response.statusCode());
+        }
+        return envelope.get("data");
+    }
+
+    private static String pathSegment(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /** 从参数里挑出这个接口认识的那几个，其余忽略。 */
+    private static Map<String, Object> take(Map<String, Object> args, String... keys) {
+        if (args == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String key : keys) {
+            if (args.containsKey(key)) {
+                out.put(key, args.get(key));
+            }
+        }
+        return out;
+    }
+
+
+    private static String withQuery(String path, Map<String,Object> args) {
+        if (args==null) return path;
+        StringBuilder query=new StringBuilder();
+        for (Map.Entry<String,Object> entry:args.entrySet()) {
+            if (entry.getValue()==null || "".equals(entry.getValue())) continue;
+            Iterable<?> values=entry.getValue() instanceof Iterable?(Iterable<?>)entry.getValue():java.util.Collections.singletonList(entry.getValue());
+            for (Object value:values) {
+                if (query.length()>0) query.append('&');
+                query.append(URLEncoder.encode(entry.getKey(),StandardCharsets.UTF_8)).append('=').append(URLEncoder.encode(String.valueOf(value),StandardCharsets.UTF_8));
+            }
+        }
+        return path+(query.length()>0?"?"+query:"");
+    }
+
+    private String websocketUrl(String path, Map<String,Object> args) {
+        return baseUrl.replaceFirst("^http", "ws")+"/v1"+withQuery(path,args);
+    }
+
+    // GENERATED_METHODS
+
+    private EventStream streamEvents(String path) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1" + path))
+                .timeout(timeout).header("Authorization", "Bearer " + apiKey)
+                .header("Accept", "text/event-stream").GET().build();
+        try {
+            HttpResponse<java.io.InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                try (java.io.InputStream body = response.body()) {
+                    Object parsed;
+                    try { parsed = Json.read(new String(body.readAllBytes(), StandardCharsets.UTF_8)); }
+                    catch (RuntimeException e) { parsed = null; }
+                    Map<?, ?> envelope = parsed instanceof Map ? (Map<?, ?>) parsed : Map.of();
+                    Object code = envelope.get("code");
+                    throw new WeLinkException(code instanceof BigDecimal ? ((BigDecimal) code).intValue() : 0,
+                            envelope.get("message") == null ? "无法打开事件流" : String.valueOf(envelope.get("message")),
+                            envelope.get("request_id") == null ? "" : String.valueOf(envelope.get("request_id")), response.statusCode());
+                }
+            }
+            if (!response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
+                response.body().close();
+                throw new WeLinkException(0, "服务没有返回事件流", "", response.statusCode());
+            }
+            return new EventStream(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new WeLinkException(0, "请求已中断", "", 0);
+        } catch (IOException e) {
+            throw new WeLinkException(0, "无法打开事件流：" + e.getMessage(), "", 0);
+        }
+    }
+
+    /** SSE 连接，须使用 try-with-resources 关闭；next() 在连接结束时返回 null。 */
+    public static final class EventStream implements AutoCloseable {
+        private final java.io.BufferedReader reader;
+        EventStream(java.io.InputStream body) {
+            reader = new java.io.BufferedReader(new java.io.InputStreamReader(body, StandardCharsets.UTF_8));
+        }
+        public Map<String, Object> next() {
+            try {
+                java.util.List<String> data = new java.util.ArrayList<>();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.isEmpty() && !data.isEmpty()) {
+                        Object parsed = Json.read(String.join("\n", data));
+                        if (!(parsed instanceof Map)) throw new WeLinkException(0, "事件内容不是 JSON 对象", "", 0);
+                        @SuppressWarnings("unchecked") Map<String, Object> event = (Map<String, Object>) parsed;
+                        return event;
+                    }
+                    if (line.startsWith("data:")) {
+                        String value = line.substring(5);
+                        data.add(value.startsWith(" ") ? value.substring(1) : value);
+                    }
+                }
+                return null;
+            } catch (IOException e) {
+                throw new WeLinkException(0, "事件流连接中断：" + e.getMessage(), "", 0);
+            } catch (RuntimeException e) {
+                if (e instanceof WeLinkException) throw e;
+                throw new WeLinkException(0, "事件内容不是 JSON", "", 0);
+            }
+        }
+        public void close() throws IOException { reader.close(); }
+    }
+
+
+    /** 够用就好的 JSON 读写，省掉一个依赖。 */
+    static final class Json {
+
+        static String write(Object value) {
+            StringBuilder out = new StringBuilder();
+            writeTo(value, out);
+            return out.toString();
+        }
+
+        private static void writeTo(Object value, StringBuilder out) {
+            if (value == null) {
+                out.append("null");
+            } else if (value instanceof String) {
+                quote((String) value, out);
+            } else if (value instanceof Number || value instanceof Boolean) {
+                out.append(value);
+            } else if (value instanceof Map) {
+                out.append('{');
+                boolean first = true;
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                    if (!first) {
+                        out.append(',');
+                    }
+                    first = false;
+                    quote(String.valueOf(entry.getKey()), out);
+                    out.append(':');
+                    writeTo(entry.getValue(), out);
+                }
+                out.append('}');
+            } else if (value instanceof Iterable) {
+                out.append('[');
+                boolean first = true;
+                for (Object item : (Iterable<?>) value) {
+                    if (!first) {
+                        out.append(',');
+                    }
+                    first = false;
+                    writeTo(item, out);
+                }
+                out.append(']');
+            } else if (value instanceof Object[]) {
+                writeTo(List.of((Object[]) value), out);
+            } else {
+                quote(String.valueOf(value), out);
+            }
+        }
+
+        private static void quote(String s, StringBuilder out) {
+            out.append('"');
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '"': out.append("\\\""); break;
+                    case '\\': out.append("\\\\"); break;
+                    case '\n': out.append("\\n"); break;
+                    case '\r': out.append("\\r"); break;
+                    case '\t': out.append("\\t"); break;
+                    default:
+                        if (c < 0x20) {
+                            out.append(String.format("\\u%04x", (int) c));
+                        } else {
+                            out.append(c);
+                        }
+                }
+            }
+            out.append('"');
+        }
+
+        static Object read(String text) {
+            Reader reader = new Reader(text);
+            reader.skipSpace();
+            Object value = reader.value();
+            reader.skipSpace();
+            if (!reader.done()) {
+                throw new IllegalArgumentException("JSON 后面还有多余的内容");
+            }
+            return value;
+        }
+
+        private static final class Reader {
+            private final String s;
+            private int i;
+
+            Reader(String s) {
+                this.s = s;
+            }
+
+            boolean done() {
+                return i >= s.length();
+            }
+
+            void skipSpace() {
+                while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+                    i++;
+                }
+            }
+
+            Object value() {
+                skipSpace();
+                if (done()) {
+                    throw new IllegalArgumentException("JSON 不完整");
+                }
+                char c = s.charAt(i);
+                switch (c) {
+                    case '{': return object();
+                    case '[': return array();
+                    case '"': return string();
+                    case 't': expect("true"); return Boolean.TRUE;
+                    case 'f': expect("false"); return Boolean.FALSE;
+                    case 'n': expect("null"); return null;
+                    default: return number();
+                }
+            }
+
+            private void expect(String word) {
+                if (!s.startsWith(word, i)) {
+                    throw new IllegalArgumentException("第 " + i + " 个字符处不认识");
+                }
+                i += word.length();
+            }
+
+            private Map<String, Object> object() {
+                Map<String, Object> out = new LinkedHashMap<>();
+                i++;
+                skipSpace();
+                if (i < s.length() && s.charAt(i) == '}') {
+                    i++;
+                    return out;
+                }
+                while (true) {
+                    skipSpace();
+                    String key = string();
+                    skipSpace();
+                    if (s.charAt(i) != ':') {
+                        throw new IllegalArgumentException("第 " + i + " 个字符处缺少冒号");
+                    }
+                    i++;
+                    out.put(key, value());
+                    skipSpace();
+                    char c = s.charAt(i++);
+                    if (c == '}') {
+                        return out;
+                    }
+                    if (c != ',') {
+                        throw new IllegalArgumentException("第 " + (i - 1) + " 个字符处缺少逗号");
+                    }
+                }
+            }
+
+            private List<Object> array() {
+                List<Object> out = new ArrayList<>();
+                i++;
+                skipSpace();
+                if (i < s.length() && s.charAt(i) == ']') {
+                    i++;
+                    return out;
+                }
+                while (true) {
+                    out.add(value());
+                    skipSpace();
+                    char c = s.charAt(i++);
+                    if (c == ']') {
+                        return out;
+                    }
+                    if (c != ',') {
+                        throw new IllegalArgumentException("第 " + (i - 1) + " 个字符处缺少逗号");
+                    }
+                }
+            }
+
+            private String string() {
+                if (s.charAt(i) != '"') {
+                    throw new IllegalArgumentException("第 " + i + " 个字符处缺少引号");
+                }
+                i++;
+                StringBuilder out = new StringBuilder();
+                while (true) {
+                    char c = s.charAt(i++);
+                    if (c == '"') {
+                        return out.toString();
+                    }
+                    if (c != '\\') {
+                        out.append(c);
+                        continue;
+                    }
+                    char esc = s.charAt(i++);
+                    switch (esc) {
+                        case 'n': out.append('\n'); break;
+                        case 'r': out.append('\r'); break;
+                        case 't': out.append('\t'); break;
+                        case 'b': out.append('\b'); break;
+                        case 'f': out.append('\f'); break;
+                        case 'u':
+                            out.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                            i += 4;
+                            break;
+                        default: out.append(esc);
+                    }
+                }
+            }
+
+            private BigDecimal number() {
+                int start = i;
+                while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) {
+                    i++;
+                }
+                return new BigDecimal(s.substring(start, i));
+            }
+        }
+    }
+}

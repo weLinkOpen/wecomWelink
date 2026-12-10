@@ -1,0 +1,366 @@
+// Package welink 企业微信 HTTP API 客户端。
+//
+//	wx := welink.New("key_xxx", "https://你的服务地址")
+//	data, err := wx.MessagesText(ctx, "acc_xxx", welink.M{
+//		"to":      "1688855000000001",
+//		"content": "你好",
+//	})
+//
+// 每个方法对应一个接口，返回的是响应里 data 字段的原始 JSON，
+// 用 json.Unmarshal 解成你自己的结构体即可。
+//
+// 调用失败返回 *Error，上面带平台错误码和 RequestID。
+//
+// 接口方法按接口清单整理；请求、验签和事件流逻辑在本文件维护。
+package welink
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// M 是一次调用要带的参数。
+type M map[string]any
+
+// Error 是一次失败的调用。
+type Error struct {
+	Code      int
+	Message   string
+	RequestID string
+	Status    int
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("[%d] %s", e.Code, e.Message) }
+
+// VerifyWebhook 校验事件回调的签名。
+//
+// 必须拿原始请求体来算 —— 先反序列化再重新序列化，字段顺序和空格都会变，
+// 算出来的签名就对不上了。
+func VerifyWebhook(secret string, body []byte, signature string) bool {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(want), []byte(signature))
+}
+
+// Client 使用一个 API Key 管理多个实例。配置完成后可以并发调用。
+type Client struct {
+	APIKey  string
+	BaseURL string
+	HTTP    *http.Client
+}
+
+// New 建一个客户端。baseURL 填你拿到的服务地址。
+func New(apiKey, baseURL string) *Client {
+	return &Client{
+		APIKey:  apiKey,
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		HTTP:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// Call 直接调用一个接口。清单里还没有的新接口可以用它。
+// Upload 以 multipart/form-data 上传一个文件。
+//
+// name 是文件名，会影响对端认出来的类型；fields 是同时要带的普通表单字段。
+func (c *Client) Upload(ctx context.Context, path, name string, content []byte, fields M) (json.RawMessage, error) {
+    return c.UploadFiles(ctx,path,name,content,fields,nil)
+}
+
+// UploadFile is an additional multipart file, such as a video thumbnail.
+type UploadFile struct { Name string; Content []byte }
+
+func uploadFiles(args M) map[string]UploadFile {
+    files:=map[string]UploadFile{}
+    if value,ok:=args["thumbnail"];ok && value!=nil {
+        switch file:=value.(type) {
+        case UploadFile: files["thumbnail"]=file
+        case []byte: files["thumbnail"]=UploadFile{Name:"thumbnail.jpg",Content:file}
+        }
+    }
+    return files
+}
+
+func (c *Client) UploadFiles(ctx context.Context, path, name string, content []byte, fields M, files map[string]UploadFile) (json.RawMessage, error) {
+	if c.APIKey == "" {
+		return nil, &Error{Message: "api key 不能为空"}
+	}
+	if len(content) == 0 {
+		return nil, &Error{Message: "文件是空的"}
+	}
+	if name == "" {
+		name = "file"
+	}
+
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if v == nil || v == "" {
+			continue
+		}
+		if err := form.WriteField(k, fmt.Sprint(v)); err != nil {
+			return nil, &Error{Message: err.Error()}
+		}
+	}
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+	if _, err := part.Write(content); err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+    for key, file := range files {
+        filename:=file.Name; if filename=="" { filename=key }
+        part,err:=form.CreateFormFile(key,filename)
+        if err!=nil {return nil,err}
+        if _,err=part.Write(file.Content);err!=nil {return nil,err}
+    }
+	if err := form.Close(); err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL+"/v1"+path, &buf)
+	if err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", form.FormDataContentType())
+
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &Error{Message: "连不上服务：" + err.Error()}
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, &Error{Message: "读响应失败：" + err.Error(), Status: resp.StatusCode}
+	}
+	var envelope struct {
+		Code      *int            `json:"code"`
+		Message   string          `json:"message"`
+		Data      json.RawMessage `json:"data"`
+		RequestID string          `json:"request_id"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, &Error{Message: fmt.Sprintf("服务返回的不是 JSON（HTTP %d）", resp.StatusCode),
+			Status: resp.StatusCode}
+	}
+	if envelope.Code == nil {
+		return nil, &Error{Message: "服务返回的不是预期的结构", Status: resp.StatusCode}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || *envelope.Code != 0 {
+		return nil, &Error{Code: *envelope.Code, Message: envelope.Message,
+			RequestID: envelope.RequestID, Status: resp.StatusCode}
+	}
+	return envelope.Data, nil
+}
+
+func (c *Client) Call(ctx context.Context, method, path string, query, body M) (json.RawMessage, error) {
+	if c.APIKey == "" {
+		return nil, &Error{Message: "api key 不能为空"}
+	}
+	if c.BaseURL == "" {
+		return nil, &Error{Message: "base url 不能为空，填你拿到的服务地址"}
+	}
+
+	target := c.BaseURL + "/v1" + path
+	if len(query) > 0 {
+		values := url.Values{}
+		for k, v := range query {
+			if v == nil || v == "" {
+				continue
+			}
+			if list, ok := v.([]string); ok {
+				for _, one := range list {
+					values.Add(k, one)
+				}
+				continue
+			}
+			values.Add(k, fmt.Sprint(v))
+		}
+		if encoded := values.Encode(); encoded != "" {
+			target += "?" + encoded
+		}
+	}
+
+	var payload io.Reader
+	if body != nil {
+		// 没填的参数不发出去，免得把服务端的默认值覆盖掉。
+		clean := M{}
+		for k, v := range body {
+			if v != nil {
+				clean[k] = v
+			}
+		}
+		raw, err := json.Marshal(clean)
+		if err != nil {
+			return nil, &Error{Message: "参数没法序列化：" + err.Error()}
+		}
+		payload = bytes.NewReader(raw)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, target, payload)
+	if err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &Error{Message: "连不上服务：" + err.Error()}
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, &Error{Message: "读响应失败：" + err.Error(), Status: resp.StatusCode}
+	}
+
+	var envelope struct {
+		Code      *int            `json:"code"`
+		Message   string          `json:"message"`
+		Data      json.RawMessage `json:"data"`
+		RequestID string          `json:"request_id"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, &Error{Message: fmt.Sprintf("服务返回的不是 JSON（HTTP %d）", resp.StatusCode),
+			Status: resp.StatusCode}
+	}
+	if envelope.Code == nil {
+		return nil, &Error{Message: "服务返回的不是预期的结构", Status: resp.StatusCode}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || *envelope.Code != 0 {
+		return nil, &Error{Code: *envelope.Code, Message: envelope.Message,
+			RequestID: envelope.RequestID, Status: resp.StatusCode}
+	}
+	return envelope.Data, nil
+}
+
+// GENERATED_METHODS
+
+type EventStream struct {
+	body    io.ReadCloser
+	scanner *bufio.Scanner
+}
+
+func (s *EventStream) Close() error { return s.body.Close() }
+
+// Next 返回下一条事件；心跳注释会跳过，连接结束返回 io.EOF。
+func (s *EventStream) Next() (json.RawMessage, error) {
+	var data []string
+	for s.scanner.Scan() {
+		line := strings.TrimSuffix(s.scanner.Text(), "\r")
+		if line == "" && len(data) > 0 {
+			raw := json.RawMessage(strings.Join(data, "\n"))
+			if !json.Valid(raw) {
+				return nil, &Error{Message: "事件内容不是 JSON"}
+			}
+			return raw, nil
+		}
+		if strings.HasPrefix(line, "data:") {
+			data = append(data, strings.TrimPrefix(line[5:], " "))
+		}
+	}
+	if err := s.scanner.Err(); err != nil {
+		return nil, &Error{Message: "事件流连接中断：" + err.Error()}
+	}
+	return nil, io.EOF
+}
+
+func (c *Client) streamEvents(ctx context.Context, path string) (*EventStream, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.BaseURL+"/v1"+path, nil)
+	if err != nil {
+		return nil, &Error{Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Accept", "text/event-stream")
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	streamClient := *client
+	streamClient.Timeout = 0 // 生命周期由 context 控制，避免普通请求超时截断长连接。
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, &Error{Message: "无法打开事件流：" + err.Error()}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		var envelope struct {
+			Code      int    `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&envelope)
+		if envelope.Message == "" {
+			envelope.Message = "无法打开事件流"
+		}
+		return nil, &Error{Code: envelope.Code, Message: envelope.Message, RequestID: envelope.RequestID, Status: resp.StatusCode}
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		resp.Body.Close()
+		return nil, &Error{Message: "服务没有返回事件流", Status: resp.StatusCode}
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 4096), 2<<20)
+	return &EventStream{body: resp.Body, scanner: scanner}, nil
+}
+
+// take 挑出这个接口认识的参数，其余的忽略，免得把不相干的字段发出去。
+func take(args M, keys ...string) M {
+	if args == nil {
+		return nil
+	}
+	out := M{}
+	for _, k := range keys {
+		if v, ok := args[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func withQuery(path string, args M) string {
+    values:=url.Values{}
+    for key,value:=range args {
+        if value==nil || value=="" {continue}
+        switch items:=value.(type) {
+        case []string: for _,item:=range items {values.Add(key,item)}
+        default:values.Add(key,fmt.Sprint(value))
+        }
+    }
+    if len(values)>0 {return path+"?"+values.Encode()};return path
+}
+
+// WebSocketURL constructs the URL only; authenticate with a handshake header.
+func (c *Client) WebSocketURL(path string, args M) string {
+    origin:=strings.TrimRight(c.BaseURL,"/")
+    if strings.HasPrefix(origin,"https://") {origin="wss://"+strings.TrimPrefix(origin,"https://")} else {origin="ws://"+strings.TrimPrefix(origin,"http://")}
+    return origin+"/v1"+withQuery(path,args)
+}
