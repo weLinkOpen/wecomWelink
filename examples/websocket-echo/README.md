@@ -15,7 +15,7 @@
 ## 1. 准备
 
 1. 安装 Python 3.10+。在终端执行 `python --version`，确认版本；Linux/macOS 也可能使用 `python3`。
-2. [下载接入套件源码](https://github.com/weLinkOpen/wecomWlink/archive/refs/heads/main.zip)，解压后进入仓库目录（通常为 `wecomWlink-main`），也就是能看到 `README.md`、`sdk`、`examples` 的目录。所有下文命令都在这个目录执行。
+2. [下载接入套件源码](https://github.com/weLinkOpen/wecomWelink/archive/refs/heads/main.zip)，解压后进入仓库目录（通常为 `wecomWelink-main`），也就是能看到 `README.md`、`sdk`、`examples` 的目录。所有下文命令都在这个目录执行。
 3. 在你的 WeLink 控制台创建 API Key，扫码登录一个企微实例，记录实例 ID `acc_...`。
 4. 在实例的回调配置中选择 **WebSocket**。同一实例不能同时推送到 Webhook；仅切换选项不会自动启动本案例。
 5. 准备一个能向该企微发消息的测试联系人，记录其 十进制字符串成员 ID。也可通过通讯录接口查询，见[接口文档](../../docs/API.md)。这里只需要 ID，不需要提供对方的密钥。

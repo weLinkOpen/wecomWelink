@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/weLinkOpen/wecomWlink/sdk/go/welink"
+	"github.com/weLinkOpen/wecomWelink/sdk/go/welink"
 	"os"
 )
 

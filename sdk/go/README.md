@@ -1,6 +1,6 @@
 # WeLink 企微 Go SDK
 
-Go 1.21+，HTTP SDK 仅用标准库。模块路径为 `github.com/weLinkOpen/wecomWlink/sdk/go/welink`。从源码运行时，可用 go.mod replace 指向本仓库，参考 [Go 示例](../../examples/go)。
+Go 1.21+，HTTP SDK 仅用标准库。模块路径为 `github.com/weLinkOpen/wecomWelink/sdk/go/welink`。从源码运行时，可用 go.mod replace 指向本仓库，参考 [Go 示例](../../examples/go)。
 
 ```go
 wx := welink.New(os.Getenv("WELINK_API_KEY"), os.Getenv("WELINK_BASE_URL"))

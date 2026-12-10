@@ -1,3 +1,3 @@
-module github.com/weLinkOpen/wecomWlink/sdk/go/welink
+module github.com/weLinkOpen/wecomWelink/sdk/go/welink
 
 go 1.21

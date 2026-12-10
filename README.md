@@ -8,7 +8,7 @@
 
 128 个 HTTP 接口 · 3 个流式入口 · 22 种事件 · Python / Node.js / Go / Java
 
-[**开始接入**](docs/QUICKSTART.md) · [**下载源码**](https://github.com/weLinkOpen/wecomWlink/archive/refs/heads/main.zip) · [**个微版**](https://github.com/weLinkOpen/welink)
+[**开始接入**](docs/QUICKSTART.md) · [**下载 SDK 与示例**](https://github.com/weLinkOpen/wecomWelink/archive/refs/heads/main.zip) · [**个微版**](https://github.com/weLinkOpen/welink)
 
 <sub>企业微信 API · 企微协议 · 企业微信 SDK · WeCom API · 企业微信机器人 · 消息推送 · 客户联系人 · 客户群管理</sub>
 
@@ -23,6 +23,18 @@ WeLink 将企业微信的登录、消息、联系人、客户群、朋友圈及�
 扫码登录企微后，程序通过 API 发送请求，通过 WebSocket 或 Webhook 接收事件。路径统一为 `/v1`，字段采用 `snake_case`，错误响应附带 `request_id`。
 
 这是企微专用套件。成员、联系人、群和企业 ID 均用十进制字符串；接口及消息结构与[个微版](https://github.com/weLinkOpen/welink)有区别，不能直接替换 SDK 后沿用原参数。
+
+## 仓库内容
+
+| 目录 | 内容 |
+| --- | --- |
+| `sdk/` | Python、Node.js、Go、Java 客户端源码，用于调用企微 HTTP API |
+| `examples/` | 扫码登录、自聊、Webhook 验签和 WebSocket 收消息/回复案例 |
+| `docs/` | 接口请求与响应、回调字段、OpenAPI 及接入教程 |
+| `tools/` | SDK 方法与文档生成、覆盖检查和打包工具 |
+| `tests/` | 使用本地模拟 HTTP/WebSocket 服务的验证代码 |
+
+下载按钮获取的是这套 **SDK、示例与文档源码**。企微平台后端、管理前端和底层协议程序不在本仓库；运行接入示例需要自行配置可用的 API 服务地址和密钥。
 
 ## 能做什么
 

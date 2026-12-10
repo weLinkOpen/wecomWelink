@@ -13,7 +13,7 @@
 | Go | Go 1.21+ | [go/main.go](go/main.go) | 在 `examples/websocket/go` 执行 `go mod download` |
 | Java | JDK 11+ | [java/WebSocketClient.java](java/WebSocketClient.java) | 无第三方依赖，与仓库 Java SDK 一起编译 |
 
-[下载整个仓库 ZIP](https://github.com/weLinkOpen/wecomWlink/archive/refs/heads/main.zip)，解压后进入仓库根目录。Java 需要同时保留 `sdk/java/src/welink/WeLink.java`；Go 需要保留 `go.mod` 和 `go.sum`；Node.js 需要保留 `package.json` 和 `package-lock.json`。
+[下载整个仓库 ZIP](https://github.com/weLinkOpen/wecomWelink/archive/refs/heads/main.zip)，解压后进入仓库根目录。Java 需要同时保留 `sdk/java/src/welink/WeLink.java`；Go 需要保留 `go.mod` 和 `go.sum`；Node.js 需要保留 `package.json` 和 `package-lock.json`。
 
 ## 1. 准备密钥和实例
 
